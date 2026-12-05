@@ -1,7 +1,7 @@
 # Functional Requirements Document — FinGuard AI
 
 **Credit Risk Scoring & NPL Early Warning**
-Version 0.3 (Phase 3) · Reference date **2026-12-01** · All data synthetic
+Version 0.4 (Phase 4) · Reference date **2026-12-01** · All data synthetic
 
 ---
 
@@ -143,11 +143,13 @@ Thresholds (150 points, 90%, 3 months) are parameters of the procedure, not lite
 
 - **Target (default flag):** the loan reaches 90+ DPD at any month-end within the 12 months after the observation date.
 - **Observation points:** every month-end at which the loan is open and not yet in Stage 3. Observations from 2024-12 to 2025-11 have a full 12-month outcome window ending at 2026-11; later ones are only scored.
-- **Features (known at the observation date only):** application bureau score, current bureau score and its 3-month change, debt-service ratio (installment / income), loan-to-value for secured products, months on book, current DPD bucket and the worst DPD in the last 6 months, product, customer type, SME sector, channel, borrower age / company age.
-- **Method:** logistic regression implemented in Python with numpy (no black box: each coefficient can be read and explained). Continuous variables are binned (weight-of-evidence style) where the relationship is not monotonic.
+- **Features (known at the observation date only),** built in SQL in `vw_ModelObservations`: current bureau score and its 3-month change, debt-service ratio (installment / income) and a flag for DSR > 45%, loan-to-value for secured products, first-3-months flag, current DPD bucket, 30+ DPD in the last 6 months, product, channel, and flags for the Construction and Tourism sectors (added after the Phase 3 sector analysis). The application score is not used next to the current score; the two are highly correlated.
+- **Method:** logistic regression implemented in Python with numpy, fitted by Newton–Raphson (IRLS) with a small L2 penalty (0.5) that is not applied to the intercept. No black box: each coefficient can be read and explained. Continuous variables enter linearly in v1; binning is a v2 candidate (§9.2).
 - **Validation:** out-of-time. Train on observation months 2024-12 … 2025-05, test on 2025-06 … 2025-11. Report AUC, Gini, KS, and calibration (predicted vs. observed default rate by grade).
 - **Grades:** A < 1% · B 1–3% · C 3–7% · D 7–15% · E 15–30% · F ≥ 30% (12-month PD).
-- **Expected loss:** EL = PD × LGD × EAD, with EAD = outstanding principal + overdue amount at the score date and LGD from `LoanProducts`.
+- **Scoring:** the final model is refitted on all labelled months (2024-12 … 2025-11) and scores every open loan at 2026-11-30. Stage 3 loans are already in default and get PD = 100%.
+- **Expected loss:** EL = PD × LGD × EAD, with EAD = outstanding principal at the score date and LGD from `LoanProducts`. Overdue interest is left out of EAD in v1; adding the overdue amount would count overdue principal twice.
+- **Explainability:** `TopFactors` lists the (up to) three features that push the loan's log-odds most above the portfolio average (coefficient × (value − mean)).
 
 ## 8. Synthetic Data Plan (Phase 2)
 
@@ -209,7 +211,7 @@ The generator recomputes each story from the data and refuses to write the file 
 | AC2 | Each planted story is visible in the analysis output: digital Q3-2025+ vintage curve above earlier vintages; Construction/Tourism NPL ratio rising from 2026-03. |
 | AC3 | Early-warning rules: of loans that default, the share flagged at least one month before reaching 90+ DPD is reported, with the median lead time; re-running the engine adds no duplicates and keeps worked items. |
 | AC4 | PD model on the out-of-time sample: AUC ≥ 0.75, and predicted default rate within ±30% (relative) of the observed rate in each grade with ≥ 100 observations. |
-| AC5 | The model recovers the planted drivers: signs of the score, debt-service, channel-vintage and sector-period effects match the true parameters. |
+| AC5 | The model recovers the planted drivers: the signs of the score, debt-service, LTV, seasoning, product and channel coefficients match the true parameters. The digital-policy change (2025-07) and the sector shock (2026-03) happen after the training window, so no model trained on it can know them; they are tested as **drift** instead: the out-of-time calibration by segment must show where the model under-predicts. |
 | AC6 | Every row in `RiskScores` satisfies EL = PD × LGD × EAD (enforced by constraint). |
 | AC7 | The whole pipeline rebuilds from an empty database by following the README. |
 
@@ -250,6 +252,44 @@ How to read it:
 - Portfolio NPL ratio by amount: 0.11% (Feb-25) → 2.58% (Nov-25) → 3.54% (Feb-26) → **8.07% (Nov-26)**.
 - SME 8.92% vs. retail 4.06% (Nov-26). By sector: Tourism 20.36%, Construction 15.27%; most other sectors stay below 5%.
 - Roll rates (Dec-25 … Nov-26): 92.8% of current loans stay current; 21.5% of 1–30 move to 31–60; 73.4% of 31–60 move to 61–90; **89.7% of 61–90 move to 90+**. Only 14.4% of 31–60 cure back to current.
+
+### 9.2 PD model results (Phase 4)
+
+Full output: [`docs/model_report.md`](model_report.md), generated by `scripts/pd_model.py` (about 2 seconds).
+
+| Criterion | Result |
+|---|---|
+| AC4a AUC out-of-time ≥ 0.75 | **pass**: AUC 0.782, Gini 0.563, KS 0.404 (train AUC 0.803) |
+| AC4b calibration within ±30% per grade (≥ 100 obs) | **fail**: grade B predicts 1.93% vs. 3.12% observed (−38%), grade A −29%; C–F within ±20% |
+| AC5 signs of the true drivers | **pass**: 9 of 9 |
+| AC5 drift visible | **yes**: SME Construction + Tourism observed 14.31% vs. predicted 8.86% (1.62×); digital consumer from 2025-07 1.20× |
+| AC6 EL = PD × LGD × EAD | enforced by constraint; 7,220 rows written |
+
+**The model adds information to the single best signal.** On the same out-of-time sample the current bureau score alone reaches AUC 0.741, the application score 0.688, and current DPD 0.601.
+
+**Why AC4b fails, and what it means.**
+1. **Sector drift.** The Construction coefficient is −0.79 in the training fit (early 2025, when the sector was healthy) and +0.36 in the final refit, which sees the 2026 shock. The training window could not know about the shock; the out-of-time test is exactly where such a change shows up.
+2. **Shape.** Without the shocked sectors grade A is fine (+13%), but B is still −33% and D +34%. The model compresses the middle of the range. The likely cause is the linear score term: in the data, score falls bunch just before default, which a single linear coefficient cannot follow.
+
+v1 is accepted for **ranking** (watchlist order, grades as relative risk), not yet for **provisioning amounts**. Recommended for v2:
+- recalibrate on the most recent labelled months;
+- bin the bureau score and its change (weight-of-evidence);
+- monitor calibration by segment monthly, and apply an overlay for sectors under stress until the model is refitted.
+
+**Portfolio at 2026-11-30:** 7,220 open loans, EAD 6,301 M TRY, **12-month expected loss 548.8 M TRY** (8.71% of EAD).
+
+| Grade | Loans | EAD (M TRY) | EL (M TRY) | Share of EL |
+|---|---:|---:|---:|---:|
+| A | 765 | 431.9 | 1.38 | 0.3% |
+| B | 1,960 | 1,261.9 | 12.96 | 2.4% |
+| C | 2,075 | 1,804.6 | 43.13 | 7.9% |
+| D | 1,258 | 1,263.0 | 64.18 | 11.7% |
+| E | 470 | 689.5 | 66.70 | 12.2% |
+| F (incl. 416 Stage 3 loans at PD 100%) | 692 | 850.1 | 360.44 | 65.7% |
+
+Two thirds of the expected loss sits in grade F, mostly loans already in default. Among performing loans, some score F without being late at all: for example a loan at 0 DPD with PD 49%, driven by a low bureau score and an installment above 45% of income. These are the "quiet" risks that the delinquency-based early-warning rules cannot see.
+
+**Limitations.** A loan appears once per month-end, so observations are not independent and the standard errors are too small. The 12-month window leaves only 12 labelled observation months. `prior_30plus_6m` has a negative coefficient because the generator plants cures only on loans that never default; that is a property of the synthetic data.
 
 ## 10. Open Questions
 

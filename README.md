@@ -14,11 +14,11 @@ FinGuard AI analyses a bank's loan portfolio to explain why non-performing loans
 |---|---|---|
 | 1 | Data model, integrity constraints, business rules (FRD) | done |
 | 2 | Synthetic portfolio with planted risk stories and an answer key | done |
-| 3 | Month-end DPD / stage engine, NPL & vintage analysis, early-warning rules | planned |
+| 3 | Month-end DPD / stage engine, NPL & vintage analysis, early-warning rules | done |
 | 4 | Logistic-regression PD model, out-of-time validation, expected loss | planned |
 | 5 | Web app: risk dashboard, watchlist, loan detail | planned |
 
-## Run (Phases 1–2)
+## Run (Phases 1–3)
 
 ```powershell
 sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\01_create_tables.sql
@@ -26,4 +26,8 @@ sqlcmd -S .\SQLEXPRESS -E -C -f 65001 -i database\tests\01_schema_constraint_tes
 python scripts\generate_data.py              # writes database\02_seed_data.sql (~22 MB)
 sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\02_seed_data.sql
 sqlcmd -S .\SQLEXPRESS -E -C -f 65001 -i database\tests\02_seed_data_checks.sql
+sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\03_month_end_engine.sql
+sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\04_portfolio_views.sql
+sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\05_early_warning.sql
+sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\06_engine_tests.sql   # builds month-ends, back-tests the rules, runs the acceptance tests
 ```

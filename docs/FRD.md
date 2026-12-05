@@ -1,7 +1,7 @@
 # Functional Requirements Document — FinGuard AI
 
 **Credit Risk Scoring & NPL Early Warning**
-Version 0.2 (Phase 2) · Reference date **2026-12-01** · All data synthetic
+Version 0.3 (Phase 3) · Reference date **2026-12-01** · All data synthetic
 
 ---
 
@@ -133,6 +133,10 @@ Evaluated at every month-end, for open loans in Stage 1 or 2 (a Stage 3 loan is 
 
 Thresholds (150 points, 90%, 3 months) are parameters of the procedure, not literals in the rules.
 
+- **A rule fires on the month-end on which its condition becomes true** (false at the previous month-end). A loan whose score stays low for three months creates one watchlist item, not three.
+- The procedure runs for the latest month-end in operation, or for a date range as a **back-test**. The back-test over the whole history is stored in `EarlyWarnings`. It is what the lead-time and precision figures in §9.1 are measured on.
+- **Precision of a rule** = share of its alerts after which the loan reached 90+ DPD within 6 months. Only alerts with a full 6-month window are counted (`vw_EarlyWarningPrecision`).
+
 **Watchlist workflow** (Phase 5): `Open → Contacted → Closed`, or `Open → Closed`. Closing requires an outcome (`PromiseToPay`, `Restructure`, `Cured`, `Legal`, `NoContact`), a note and the officer's name. Re-running the engine never changes an item an officer has worked on.
 
 ## 7. PD Model (Phase 4)
@@ -172,6 +176,8 @@ The answer key is written to the `qa` schema, as in PayFlow Recon:
 
 Default patterns: 25% `Sudden` (stops paying, no prior signal), 40% `SignaledStop` (bureau score falls 170–380 points over 2–4 months, then stops), 35% `SignaledPartial` (score falls, then pays 30–70% of the installment for 2–4 months before stopping).
 
+**False alarms.** 158 customers who never default get a temporary bureau-score drop of 150–300 points that recovers within 4–6 months (trouble at another bank that never reaches our loans). Without them a score drop would predict default perfectly, which no real signal does. They are drawn from a separate random stream (seed + 1), so adding them changed no payment or default.
+
 **Planted stories** (what the analysis must uncover):
 
 1. **Digital channel policy loosening.** From 2025-07 the minimum application score for digital consumer loans drops from 1,300 to 1,100. Digital vintages from Q3 2025 default about twice as often as earlier ones.
@@ -206,6 +212,44 @@ The generator recomputes each story from the data and refuses to write the file 
 | AC5 | The model recovers the planted drivers: signs of the score, debt-service, channel-vintage and sector-period effects match the true parameters. |
 | AC6 | Every row in `RiskScores` satisfies EL = PD × LGD × EAD (enforced by constraint). |
 | AC7 | The whole pipeline rebuilds from an empty database by following the README. |
+
+### 9.1 Implementation and test results (Phase 3)
+
+| Object | Purpose |
+|---|---|
+| `03_month_end_engine.sql` · `usp_BuildLoanMonthEnd` | Set-based rebuild of `LoanMonthEnd`: running totals with `SUM() OVER`, FIFO via cumulative-due comparisons, oldest unpaid installment via `OUTER APPLY TOP (1)` on an index. 92,279 rows in about 3 s. |
+| `04_portfolio_views.sql` | `vw_LoanMonthEndDetail`, `vw_PortfolioMonthly`, `vw_NplBySegment` (four dimensions unpivoted with `CROSS APPLY (VALUES ...)`), `vw_VintageCurve`, `vw_RollRates` |
+| `05_early_warning.sql` · `usp_RunEarlyWarnings` | The four rules, "becomes true" logic with `LAG`/self-join, safe re-run; `vw_EarlyWarningPrecision` |
+| `06_engine_tests.sql` | Acceptance tests below. The whole script runs in about 9 s. |
+
+| Test | Result |
+|---|---|
+| AC1 month-end rows vs. answer key, both directions (`EXCEPT`) | 92,279 rows · 0 missing · 0 extra |
+| AC2 story 1, digital consumer ever-90+ at month-on-book 9, vintages from 2025-Q3 vs. before | 4.90% vs. 2.11% (2.3×); branch control group 2.11% vs. 2.00% (unchanged) |
+| AC2 story 2, Construction + Tourism SME NPL ratio | 3.10% (Feb-26) → 17.31% (Nov-26); other SMEs 5.93% |
+| AC2 portfolio NPL ratio Nov-26, view vs. answer key | 8.07% = 8.07% |
+| AC3 re-run idempotent, officer's work kept, no alert on Stage 3/closed loans, FIRST_MISS once per loan, every SCORE_DROP verified against the bureau, rules fire only when they become true | pass (15 of 15 tests) |
+
+**Early-warning back-test** (4,126 alerts over 2024-06 … 2026-11; 419 loans reached 90+ DPD):
+
+| Rule | Defaults warned in the 6 months before 90+ | Median lead | Precision (90+ within 6 months) |
+|---|---:|---:|---:|
+| `ROLL_FORWARD` | 96.4% | 2 months | 67.2% |
+| `FIRST_MISS` | 84.5% | 3 months | 15.7% |
+| `SCORE_DROP` | 66.6% | **4 months** | 77.8% |
+| `PARTIAL_PAYER` | 17.2% | 2 months | 100% (*) |
+| Any rule | 100% | 4 months | |
+
+How to read it:
+- **Coverage near 100% is built in.** A loan cannot reach 90 DPD without first passing the 1–30 and 31–60 buckets, so the delinquency rules always fire before default. What matters is lead time and precision.
+- **The bureau score is the earliest signal.** It warns a month before our own payment data does. It catches 95% of the signaled defaults and none of the sudden ones (planted `Sudden` pattern: 0%). Sudden defaults are what the PD model in Phase 4 has to add.
+- **`FIRST_MISS` is noisy:** only 1 in 6 first misses becomes a default. It is a good trigger for a reminder SMS, not for a collector's call.
+- (*) `PARTIAL_PAYER` precision is 100% because the generator plants partial payments only before defaults. This is a limitation of the synthetic data, not a property of the rule.
+
+**Other analysis results** (from the views):
+- Portfolio NPL ratio by amount: 0.11% (Feb-25) → 2.58% (Nov-25) → 3.54% (Feb-26) → **8.07% (Nov-26)**.
+- SME 8.92% vs. retail 4.06% (Nov-26). By sector: Tourism 20.36%, Construction 15.27%; most other sectors stay below 5%.
+- Roll rates (Dec-25 … Nov-26): 92.8% of current loans stay current; 21.5% of 1–30 move to 31–60; 73.4% of 31–60 move to 61–90; **89.7% of 61–90 move to 90+**. Only 14.4% of 31–60 cure back to current.
 
 ## 10. Open Questions
 

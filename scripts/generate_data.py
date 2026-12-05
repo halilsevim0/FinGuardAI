@@ -326,6 +326,33 @@ def simulate_defaults(rng: random.Random, customers: list[Customer]) -> None:
                 extra = 15 * max(0, i - c.defaulted_me)           # keeps sliding afterwards
                 c.scores[i] = int(min(max(c.scores[i] - drop * done - min(extra, 60), 1), 1900))
 
+def add_false_alarm_score_drops(rng: random.Random, customers: list[Customer], share: float = 0.04) -> int:
+    """
+    Real bureau scores also fall for people who never default with us: a late
+    card payment at another bank, a short cash squeeze. Without these, a score
+    drop would predict default perfectly, which no real rule does.
+    A separate RNG is used so that adding this noise does not change any
+    payment or default drawn before.
+    Only months after the customer's last disbursement are touched, so the
+    application scores stay equal to the bureau history.
+    """
+    n = 0
+    for c in customers:
+        if c.defaulted_me is not None or rng.random() >= share:
+            continue
+        last_disb_me = max(me_index(l.disb) for l in c.loans)
+        if last_disb_me > 27:
+            continue
+        start = rng.randint(max(last_disb_me, 3), 28)
+        span, recover = rng.choice((2, 3)), rng.choice((4, 5, 6))
+        drop = rng.uniform(150, 300)
+        for i in range(start, 31):
+            k = i - start + 1
+            frac = k / span if k <= span else max(0.0, 1 - (k - span) / recover)   # falls, then recovers
+            c.scores[i] = int(min(max(c.scores[i] - drop * frac, 1), 1900))
+        n += 1
+    return n
+
 # ----------------------------------------------------------------------------
 # 3. Payments
 # ----------------------------------------------------------------------------
@@ -597,6 +624,8 @@ def main() -> int:
     customers = make_customers(rng)
     simulate_defaults(rng, customers)
     customers = [c for c in customers if c.loans]
+    false_alarms = add_false_alarm_score_drops(random.Random(args.seed + 1), customers)
+    print(f"Temporary score drops for customers who do not default: {false_alarms}")
     make_payments(rng, customers)
 
     for n, c in enumerate(customers, 1):

@@ -1,0 +1,305 @@
+@using FinGuardWeb.Services
+@model LoanDetailViewModel
+@{
+    var l = Model.Loan;
+    var c = Model.Customer;
+    var cur = Model.Current;
+    ViewData["Title"] = l.LoanRef;
+    var lastPayment = Model.Payments.LastOrDefault();
+    var byStatus = Model.Warnings.GroupBy(w => w.Status).ToDictionary(g => g.Key, g => g.Count());
+    var refDate = cur?.SnapshotDate ?? DateTime.Today;
+}
+
+<div class="d-flex align-items-baseline justify-content-between mb-3">
+    <h1 class="h4 mb-0">Loan <span class="fg-mono">@l.LoanRef</span></h1>
+    <a asp-controller="Watchlist" asp-action="Index" class="small">← Watchlist</a>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-4">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Contract</div>
+            <dl class="row fg-facts mb-0">
+                <dt class="col-6">Product</dt><dd class="col-6">@Model.Product.ProductName</dd>
+                <dt class="col-6">Channel</dt><dd class="col-6">@l.Channel</dd>
+                <dt class="col-6">Disbursed</dt><dd class="col-6">@Display.Date(l.DisbursementDate)</dd>
+                <dt class="col-6">Principal</dt><dd class="col-6">@Display.Money(l.Principal)</dd>
+                <dt class="col-6">Rate · term</dt><dd class="col-6">@((l.AnnualInterestRate * 100).ToString("0.00"))% · @l.TermMonths months</dd>
+                <dt class="col-6">Installment</dt><dd class="col-6">@Display.Money(l.InstallmentAmount)</dd>
+                <dt class="col-6">Debt-service ratio</dt><dd class="col-6 @(Model.Dsr > 0.45m ? "fg-up fw-semibold" : "")">@((Model.Dsr * 100).ToString("0.0"))%@(Model.Dsr > 0.45m ? " (> 45%)" : "")</dd>
+                <dt class="col-6">Collateral · LTV</dt><dd class="col-6">@(l.CollateralValue is null ? "Unsecured" : $"{Display.Money(l.CollateralValue)} · {(Model.Ltv * 100):0}%")</dd>
+                <dt class="col-6">Bureau score at application</dt><dd class="col-6">@l.ApplicationBureauScore</dd>
+            </dl>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Customer <span class="fg-mono fw-normal">@c.CustomerCode</span></div>
+            <dl class="row fg-facts mb-0">
+                <dt class="col-6">Type</dt><dd class="col-6">@c.CustomerType@(c.Sector is null ? "" : " · " + c.Sector)</dd>
+                <dt class="col-6">City</dt><dd class="col-6">@c.City</dd>
+                <dt class="col-6">@(c.CustomerType == "SME" ? "Founded" : "Born")</dt><dd class="col-6">@(c.FoundedYear ?? c.BirthYear)</dd>
+                <dt class="col-6">@(c.CustomerType == "SME" ? "Monthly operating cash flow" : "Monthly income")</dt><dd class="col-6">@Display.Money(c.MonthlyIncome)</dd>
+                <dt class="col-6">Customer since</dt><dd class="col-6">@Display.Date(c.OnboardDate)</dd>
+                <dt class="col-6">Other loans</dt>
+                <dd class="col-6">
+                    @if (Model.OtherLoans.Count == 0) { <span class="fg-muted">None</span> }
+                    @foreach (var o in Model.OtherLoans)
+                    {
+                        <div><a asp-action="Details" asp-route-id="@o.LoanId" class="fg-mono">@o.LoanRef</a> <span class="fg-muted">@Display.ProductLabel(o.ProductCode)</span></div>
+                    }
+                </dd>
+            </dl>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Now <span class="fg-muted fw-normal">@(cur is null ? "" : Display.Date(cur.SnapshotDate))</span></div>
+            @if (cur is null)
+            {
+                <p class="fg-muted">No month-end record.</p>
+            }
+            else
+            {
+                <dl class="row fg-facts">
+                    <dt class="col-6">Status</dt>
+                    <dd class="col-6">@if (cur.IsClosed) { <span>Closed</span> } else { <span class="@Display.StageClass(cur.Stage)">@Display.StageLabel(cur.Stage)</span> }</dd>
+                    <dt class="col-6">Days past due</dt><dd class="col-6">@cur.DPD <span class="fg-muted">(@cur.DpdBucket)</span></dd>
+                    <dt class="col-6">Overdue</dt><dd class="col-6">@Display.Money(cur.OverdueAmount)</dd>
+                    <dt class="col-6">Outstanding principal</dt><dd class="col-6">@Display.Money(cur.OutstandingPrincipal)</dd>
+                    <dt class="col-6">Last payment</dt><dd class="col-6">@(lastPayment is null ? "Never" : $"{Display.Date(lastPayment.PaymentDate)} · {Display.Money(lastPayment.Amount)}")</dd>
+                </dl>
+            }
+            @if (Model.Score is { } s)
+            {
+                <div class="border-top pt-2">
+                    <div class="d-flex justify-content-between">
+                        <span class="fg-muted">12-month PD (@s.ModelVersion, @Display.Date(s.ScoreDate))</span>
+                        <span><span class="@Display.GradeClass(s.RiskGrade)">Grade @s.RiskGrade</span> · @Display.Pd(s.PD)</span>
+                    </div>
+                    <div class="fg-muted mt-1">EL = @Display.Pd(s.PD) × LGD @((s.LGD * 100).ToString("0"))% × EAD @Display.Money(s.EAD) = <strong>@Display.Money(s.ExpectedLoss)</strong></div>
+                    @if (!string.IsNullOrEmpty(s.TopFactors))
+                    {
+                        <div class="mt-2"><span class="fg-muted">What raises the PD most:</span><br />
+                        @foreach (var factor in s.TopFactors.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            <span class="fg-factor">@factor</span>
+                        }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<div class="fg-panel mb-3">
+    <div class="fg-panel-title">Early warnings <span class="fg-count">@Model.Warnings.Count</span></div>
+    @if (Model.Warnings.Count == 0)
+    {
+        <p class="fg-muted mb-0">No rule has flagged this loan.@(Model.Score?.RiskGrade is "E" or "F" ? " The model rates it " + Model.Score.RiskGrade + ", so it is on the Quiet risks list." : "")</p>
+    }
+    else
+    {
+        <table class="table table-sm fg-table">
+            <thead><tr><th>Month end</th><th>Rule</th><th>Detail</th><th>Suggested action</th><th>Status</th><th>Last action</th></tr></thead>
+            <tbody>
+            @foreach (var w in Model.Warnings)
+            {
+                <tr>
+                    <td>@Display.Date(w.SnapshotDate)</td>
+                    <td>@Display.RuleLabel(w.RuleCode)</td>
+                    <td class="fg-muted">@w.Detail</td>
+                    <td class="fg-muted">@Display.RuleAction(w.RuleCode)</td>
+                    <td><span class="@Display.StatusClass(w.Status)">@w.Status</span>@if (w.Outcome is not null) { <span class="fg-muted"> · @Display.OutcomeLabel(w.Outcome)</span> }</td>
+                    <td class="fg-muted">@(w.ActionBy is null ? "" : $"{w.ActionBy}, {w.ActionAt:dd MMM yyyy HH:mm}")</td>
+                </tr>
+                var next = WatchlistWorkflow.NextStatuses(w.Status);
+                if (next.Count > 0)
+                {
+                    var sameStatus = byStatus[w.Status];
+                    <tr>
+                        <td colspan="6" class="pb-3">
+                            <form method="post" asp-action="Act" class="row g-2 align-items-end">
+                                <input type="hidden" name="LoanId" value="@l.LoanId" />
+                                <input type="hidden" name="WarningId" value="@w.WarningId" />
+                                <input type="hidden" name="ExpectedStatus" value="@w.Status" />
+                                <input type="hidden" name="LoanCount" value="@sameStatus" />
+                                <div class="col-auto">
+                                    <label class="form-label fg-muted mb-0">Move to</label>
+                                    <select name="NewStatus" class="form-select form-select-sm">
+                                        @foreach (var n in next) { <option value="@n">@n</option> }
+                                    </select>
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label fg-muted mb-0">Outcome <span class="fg-muted">(required to close)</span></label>
+                                    <select name="Outcome" class="form-select form-select-sm">
+                                        <option value="">–</option>
+                                        @foreach (var o in WarningOutcomes.All) { <option value="@o">@Display.OutcomeLabel(o)</option> }
+                                    </select>
+                                </div>
+                                <div class="col">
+                                    <label class="form-label fg-muted mb-0">Note (min. @WatchlistWorkflow.MinNoteLength characters)</label>
+                                    <input name="Note" class="form-control form-control-sm" maxlength="500" required minlength="@WatchlistWorkflow.MinNoteLength" placeholder="What was done, what the customer said" />
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label fg-muted mb-0">Officer</label>
+                                    <input name="Officer" class="form-control form-control-sm" maxlength="100" required value="@Model.Officer" />
+                                </div>
+                                @if (sameStatus > 1)
+                                {
+                                    <div class="col-auto">
+                                        <label class="form-label fg-muted mb-0">Apply to</label>
+                                        <select name="Scope" class="form-select form-select-sm">
+                                            <option value="one">This warning</option>
+                                            <option value="loan">All @sameStatus @w.Status.ToLowerInvariant() warnings of this loan</option>
+                                        </select>
+                                    </div>
+                                }
+                                <div class="col-auto"><button class="btn btn-sm btn-primary" type="submit">Save</button></div>
+                            </form>
+                        </td>
+                    </tr>
+                }
+            }
+            </tbody>
+        </table>
+    }
+    @if (Model.Actions.Count > 0)
+    {
+        <div class="fg-panel-title mt-3">Action history</div>
+        <table class="table table-sm fg-table">
+            <thead><tr><th>When</th><th>Officer</th><th>Warning</th><th>From → to</th><th>Outcome</th><th>Note</th></tr></thead>
+            <tbody>
+            @foreach (var a in Model.Actions)
+            {
+                var w = Model.Warnings.First(x => x.WarningId == a.WarningId);
+                <tr>
+                    <td>@a.ActionAt.ToString("dd MMM yyyy HH:mm")</td>
+                    <td>@a.ActionBy</td>
+                    <td>@Display.RuleLabel(w.RuleCode) <span class="fg-muted">@Display.Month(w.SnapshotDate)</span></td>
+                    <td>@a.FromStatus → @a.ToStatus</td>
+                    <td>@Display.OutcomeLabel(a.Outcome)</td>
+                    <td>@a.Note</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-6">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Customer bureau score by month end</div>
+            <div class="fg-panel-sub">A fall of 150+ points in 3 months triggers the score-drop warning</div>
+            <div class="fg-chart" style="height: 220px"><canvas id="scoreChart" aria-label="Bureau score history"></canvas></div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Days past due by month end</div>
+            <div class="fg-panel-sub">Above 30: Stage 2. Above 90: Stage 3 (NPL).</div>
+            <div class="fg-chart" style="height: 220px"><canvas id="dpdChart" aria-label="Days past due history"></canvas></div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-7">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Month-end history</div>
+            <div class="fg-scroll">
+                <table class="table table-sm fg-table">
+                    <thead><tr><th>Month end</th><th class="text-end">DPD</th><th>Bucket</th><th>Stage</th><th class="text-end">Overdue</th><th class="text-end">Outstanding</th><th class="text-end">Bureau score</th></tr></thead>
+                    <tbody>
+                    @foreach (var h in Enumerable.Reverse(Model.History))
+                    {
+                        <tr>
+                            <td>@Display.Date(h.Date)</td>
+                            <td class="text-end">@h.Dpd</td>
+                            <td>@h.Bucket</td>
+                            <td><span class="@Display.StageClass(h.Stage)">@h.Stage</span></td>
+                            <td class="text-end">@Display.Money(h.Overdue)</td>
+                            <td class="text-end">@Display.Money(h.Outstanding)</td>
+                            <td class="text-end">@h.Score</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Payments <span class="fg-count">@Model.Payments.Count · @Display.Money(Model.PaidToDate)</span></div>
+            <div class="fg-panel-sub">Payments settle the oldest unpaid installment first (FIFO)</div>
+            <div class="fg-scroll">
+                <table class="table table-sm fg-table">
+                    <thead><tr><th>Date</th><th class="text-end">Amount</th><th class="text-end">vs installment</th></tr></thead>
+                    <tbody>
+                    @foreach (var p in Enumerable.Reverse(Model.Payments))
+                    {
+                        var share = l.InstallmentAmount == 0 ? 0 : p.Amount / l.InstallmentAmount * 100;
+                        <tr>
+                            <td>@Display.Date(p.PaymentDate)</td>
+                            <td class="text-end">@Display.Money(p.Amount)</td>
+                            <td class="text-end @(share < 90 ? "fg-up" : "")">@share.ToString("0")%</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="fg-panel mb-3">
+    <div class="fg-panel-title">Installment schedule <span class="fg-count">@Model.Installments.Count installments · @Model.Installments.Count(i => i.DueDate <= refDate) due by @Display.Date(refDate)</span></div>
+    <div class="fg-scroll">
+        <table class="table table-sm fg-table">
+            <thead><tr><th>#</th><th>Due date</th><th class="text-end">Principal</th><th class="text-end">Interest</th><th class="text-end">Amount due</th></tr></thead>
+            <tbody>
+            @foreach (var i in Model.Installments)
+            {
+                <tr class="@(i.DueDate > refDate ? "fg-muted" : "")">
+                    <td>@i.InstallmentNo</td>
+                    <td>@Display.Date(i.DueDate)</td>
+                    <td class="text-end">@Display.Money(i.PrincipalDue)</td>
+                    <td class="text-end">@Display.Money(i.InterestDue)</td>
+                    <td class="text-end">@Display.Money(i.AmountDue)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script>
+        const css = getComputedStyle(document.documentElement);
+        const series = css.getPropertyValue('--fg-series-1').trim();
+        const grid = css.getPropertyValue('--fg-grid').trim();
+        Chart.defaults.color = css.getPropertyValue('--fg-text-secondary').trim();
+        Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+        const labels = @Json.Serialize(Model.History.Select(h => h.Date.ToString("MMM yy", System.Globalization.CultureInfo.GetCultureInfo("en-US"))));
+        const common = (yTitle) => ({
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: { x: { grid: { display: false } }, y: { grid: { color: grid }, title: { display: true, text: yTitle } } }
+        });
+        new Chart(document.getElementById('scoreChart'), {
+            type: 'line',
+            data: { labels, datasets: [{ label: 'Bureau score', data: @Json.Serialize(Model.History.Select(h => (int?)h.Score)),
+                    borderColor: series, backgroundColor: series, pointRadius: 2, borderWidth: 2, spanGaps: true }] },
+            options: common('Score')
+        });
+        new Chart(document.getElementById('dpdChart'), {
+            type: 'bar',
+            data: { labels, datasets: [{ label: 'Days past due', data: @Json.Serialize(Model.History.Select(h => (int)h.Dpd)),
+                    backgroundColor: series, borderRadius: 2 }] },
+            options: common('Days')
+        });
+    </script>
+}

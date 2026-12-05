@@ -291,6 +291,21 @@ Two thirds of the expected loss sits in grade F, mostly loans already in default
 
 **Limitations.** A loan appears once per month-end, so observations are not independent and the standard errors are too small. The 12-month window leaves only 12 labelled observation months. `prior_30plus_6m` has a negative coefficient because the generator plants cures only on loans that never default; that is a property of the synthetic data.
 
+### 9.3 Web app results (Phase 5)
+
+`FinGuardWeb` (.NET 8 MVC, EF Core 8, database-first) reads the reporting views and writes only the watchlist workflow. Checked in the browser against the SQL results:
+
+| Check | Result |
+|---|---|
+| Dashboard figures equal the SQL views | NPL 8.07% (2.58% a year earlier), EL 548.8 M TRY (8.71% of EAD), 344 warnings at 2026-11-30, 459 quiet risks with EL 80.4 M TRY |
+| Watchlist totals count each loan once | 4,126 open warnings sit on 2,889 loans with EL 386.1 M TRY; the same figure from SQL with `GROUP BY LoanId` |
+| Closing without an outcome is refused | "Choose an outcome to close a warning." |
+| Acting on all warnings of a loan | 2 warnings moved Open → Contacted, 2 audit rows |
+| A stale form is refused | resubmitting the same form: "Expected 2 warning(s) in status Open, found 0", nothing saved |
+| Contacted → Closed with an outcome | status, outcome and audit row saved; the closed warning shows no further actions |
+
+The test actions were rolled back afterwards, so the demo database again has all 4,126 warnings Open.
+
 ## 10. Open Questions
 
 - Should restructured loans be modelled in v2 (they would need a separate "forborne" flag and cure-period rules)?

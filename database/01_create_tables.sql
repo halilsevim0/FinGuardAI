@@ -14,6 +14,7 @@ USE FinGuardDB;
 GO
 
 /* Drop order = reverse of the foreign-key chain. Output tables first. */
+DROP TABLE IF EXISTS dbo.EarlyWarningActions;   -- created by 08_app_objects.sql, references EarlyWarnings
 DROP TABLE IF EXISTS dbo.RiskScores;
 DROP TABLE IF EXISTS dbo.EarlyWarnings;
 DROP TABLE IF EXISTS dbo.LoanMonthEnd;

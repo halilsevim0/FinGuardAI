@@ -1,0 +1,148 @@
+@model WatchlistViewModel
+@{
+    ViewData["Title"] = "Watchlist";
+    var f = Model.Filter;
+    var quiet = f.Tab == "quiet";
+    var grades = new[] { "A", "B", "C", "D", "E", "F" };
+    var rules = new[] { "FIRST_MISS", "ROLL_FORWARD", "PARTIAL_PAYER", "SCORE_DROP" };
+    string? monthArg = f.Month;
+}
+
+<div class="d-flex align-items-baseline justify-content-between mb-3">
+    <h1 class="h4 mb-0">Watchlist</h1>
+    <span class="fg-muted">Ordered by expected loss: call where the most money is at risk first</span>
+</div>
+
+<ul class="nav nav-tabs mb-3">
+    <li class="nav-item">
+        <a class="nav-link @(quiet ? "" : "active")" asp-action="Index" asp-route-tab="warnings" asp-route-month="@monthArg" asp-route-grade="@f.Grade">
+            Early warnings <span class="fg-count">@Display.Count(Model.WarningCount)</span></a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link @(quiet ? "active" : "")" asp-action="Index" asp-route-tab="quiet" asp-route-grade="@f.Grade">
+            Quiet risks <span class="fg-count">@Display.Count(Model.QuietCount)</span></a>
+    </li>
+</ul>
+
+<form method="get" class="row g-2 align-items-end mb-3">
+    <input type="hidden" name="tab" value="@f.Tab" />
+    @if (!quiet)
+    {
+        <div class="col-auto">
+            <label class="form-label fg-muted mb-0" for="month">Month end</label>
+            <select class="form-select form-select-sm" id="month" name="month">
+                @foreach (var d in Model.Months)
+                {
+                    <option value="@d.ToString("yyyy-MM-dd")" selected="@(d == f.MonthDate)">@Display.Date(d)</option>
+                }
+                <option value="all" selected="@f.AllMonths">All months</option>
+            </select>
+        </div>
+        <div class="col-auto">
+            <label class="form-label fg-muted mb-0" for="rule">Rule</label>
+            <select class="form-select form-select-sm" id="rule" name="rule">
+                <option value="">All rules</option>
+                @foreach (var r in rules) { <option value="@r" selected="@(r == f.Rule)">@Display.RuleLabel(r)</option> }
+            </select>
+        </div>
+        <div class="col-auto">
+            <label class="form-label fg-muted mb-0" for="status">Status</label>
+            <select class="form-select form-select-sm" id="status" name="status">
+                <option value="">All statuses</option>
+                @foreach (var s in WarningStatuses.All) { <option value="@s" selected="@(s == f.Status)">@s</option> }
+            </select>
+        </div>
+    }
+    <div class="col-auto">
+        <label class="form-label fg-muted mb-0" for="grade">Risk grade</label>
+        <select class="form-select form-select-sm" id="grade" name="grade">
+            <option value="">All grades</option>
+            @foreach (var g in grades) { <option value="@g" selected="@(g == f.Grade)">@g</option> }
+        </select>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-sm btn-primary" type="submit">Filter</button>
+        <a class="btn btn-sm btn-link" asp-action="Index" asp-route-tab="@f.Tab">Reset</a>
+    </div>
+    <div class="col text-end fg-muted">@(quiet ? "" : Display.Count(Model.Total) + " warnings on ")@Display.Count(Model.Loans) loans · their expected loss @Display.Millions(Model.TotalEl)</div>
+</form>
+
+<div class="fg-panel p-0">
+@if (quiet)
+{
+    <div class="p-3 pb-0 fg-panel-sub">Performing (Stage 1) loans the PD model rates E or F, with no early warning in the last 3 months. The rules watch payment behaviour; the model also weighs debt-service ratio, sector and bureau score.</div>
+    <table class="table table-sm table-hover fg-table">
+        <thead><tr><th>Loan</th><th>Customer</th><th>Product</th><th>Channel</th><th>Sector</th><th class="text-end">DPD</th><th>Grade</th><th class="text-end">PD</th><th class="text-end">EAD</th><th class="text-end">Expected loss</th><th>Top factors</th></tr></thead>
+        <tbody>
+        @foreach (var r in Model.Quiet)
+        {
+            <tr>
+                <td><a asp-controller="Loans" asp-action="Details" asp-route-id="@r.LoanId" class="fg-mono">@r.LoanRef</a></td>
+                <td class="fg-mono">@r.CustomerCode</td>
+                <td>@Display.ProductLabel(r.ProductCode)</td>
+                <td>@r.Channel</td>
+                <td>@(r.Sector ?? "–")</td>
+                <td class="text-end">@r.DPD</td>
+                <td><span class="@Display.GradeClass(r.RiskGrade)">@r.RiskGrade</span></td>
+                <td class="text-end">@Display.Pd(r.PD)</td>
+                <td class="text-end">@Display.Money(r.EAD)</td>
+                <td class="text-end">@Display.Money(r.ExpectedLoss)</td>
+                <td class="fg-muted">@r.TopFactors</td>
+            </tr>
+        }
+        </tbody>
+    </table>
+}
+else
+{
+    <table class="table table-sm table-hover fg-table">
+        <thead><tr><th>Loan</th><th>Customer</th><th>Product</th><th>Rule</th><th>Detail</th><th>Now</th><th>Grade</th><th class="text-end">PD</th><th class="text-end">Expected loss</th><th>Status</th></tr></thead>
+        <tbody>
+        @foreach (var r in Model.Warnings)
+        {
+            <tr>
+                <td><a asp-controller="Loans" asp-action="Details" asp-route-id="@r.LoanId" class="fg-mono">@r.LoanRef</a></td>
+                <td><span class="fg-mono">@r.CustomerCode</span> <span class="fg-muted">@r.CustomerType@(r.Sector is null ? "" : " · " + r.Sector)</span></td>
+                <td>@Display.ProductLabel(r.ProductCode) <span class="fg-muted">@r.Channel</span></td>
+                <td>@Display.RuleLabel(r.RuleCode)</td>
+                <td class="fg-muted">@r.Detail</td>
+                <td>
+                    @if (r.IsClosed) { <span class="fg-muted">Closed loan</span> }
+                    else { <span class="@Display.StageClass(r.CurrentStage)">DPD @r.CurrentDpd</span> }
+                </td>
+                <td>@if (r.RiskGrade is not null) { <span class="@Display.GradeClass(r.RiskGrade)">@r.RiskGrade</span> } else { <span class="fg-muted">–</span> }</td>
+                <td class="text-end">@Display.Pd(r.PD)</td>
+                <td class="text-end">@Display.Money(r.ExpectedLoss)</td>
+                <td><span class="@Display.StatusClass(r.Status)">@r.Status</span>@if (r.Outcome is not null) { <span class="fg-muted"> · @Display.OutcomeLabel(r.Outcome)</span> }</td>
+            </tr>
+        }
+        @if (Model.Warnings.Count == 0)
+        {
+            <tr><td colspan="10" class="text-center fg-muted py-3">No warnings match these filters.</td></tr>
+        }
+        </tbody>
+    </table>
+}
+</div>
+
+@if (Model.Pages > 1)
+{
+    <nav class="mt-3" aria-label="Pages">
+        <ul class="pagination pagination-sm">
+            @for (var p = 1; p <= Model.Pages; p++)
+            {
+                if (p == 1 || p == Model.Pages || Math.Abs(p - f.Page) <= 2)
+                {
+                    <li class="page-item @(p == f.Page ? "active" : "")">
+                        <a class="page-link" asp-action="Index" asp-route-tab="@f.Tab" asp-route-month="@monthArg" asp-route-rule="@f.Rule"
+                           asp-route-status="@f.Status" asp-route-grade="@f.Grade" asp-route-page="@p">@p</a>
+                    </li>
+                }
+                else if (Math.Abs(p - f.Page) == 3)
+                {
+                    <li class="page-item disabled"><span class="page-link">…</span></li>
+                }
+            }
+        </ul>
+    </nav>
+}

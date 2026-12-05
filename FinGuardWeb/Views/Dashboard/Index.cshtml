@@ -1,0 +1,238 @@
+@model DashboardViewModel
+@{
+    ViewData["Title"] = "Risk dashboard";
+    var m = Model;
+    var newWarnings = m.NewWarningsByRule.Values.Sum();
+    decimal? nplChange = m.YearAgo?.NplRatioPct is decimal before && m.Now.NplRatioPct is decimal now ? now - before : null;
+    var digitalPre = m.Vintage.FirstOrDefault(v => v.Channel == "Digital" && !v.AfterPolicy);
+    var digitalPost = m.Vintage.FirstOrDefault(v => v.Channel == "Digital" && v.AfterPolicy);
+    var branchPre = m.Vintage.FirstOrDefault(v => v.Channel == "Branch" && !v.AfterPolicy);
+    var branchPost = m.Vintage.FirstOrDefault(v => v.Channel == "Branch" && v.AfterPolicy);
+    string Ratio(VintageCell? a, VintageCell? b) => a is null || b is null || b.RatePct == 0 ? "–" : (a.RatePct / b.RatePct).ToString("0.0") + "×";
+}
+
+<div class="d-flex align-items-baseline justify-content-between mb-3">
+    <h1 class="h4 mb-0">Credit risk dashboard</h1>
+    <span class="fg-muted">Month end @Display.Date(m.LastMonthEnd)@(m.YearAgo is null ? "" : $" · compared with {Display.Date(m.YearAgo.SnapshotDate)}")</span>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-md">
+        <div class="fg-kpi h-100">
+            <div class="fg-kpi-label">NPL ratio (Stage 3)</div>
+            <div class="fg-kpi-value">@Display.Pct(m.Now.NplRatioPct)</div>
+            <div class="fg-kpi-sub">@(m.YearAgo is null ? "" : $"{Display.Pct(m.YearAgo.NplRatioPct)} a year ago, {(nplChange >= 0 ? "+" : "")}{nplChange:0.00} pts")</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="fg-kpi h-100">
+            <div class="fg-kpi-label">Outstanding principal</div>
+            <div class="fg-kpi-value">@((m.Now.Outstanding / 1_000_000m).ToString("N0")) <span class="fg-kpi-unit">M TRY</span></div>
+            <div class="fg-kpi-sub">@Display.Count(m.Now.OpenLoans) open loans · Stage 2 @Display.Pct(m.Now.Stage2RatioPct)</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="fg-kpi h-100">
+            <div class="fg-kpi-label">12-month expected loss</div>
+            <div class="fg-kpi-value">@((m.TotalEl / 1_000_000m).ToString("N1")) <span class="fg-kpi-unit">M TRY</span></div>
+            <div class="fg-kpi-sub">@(m.TotalEad == 0 ? "" : (100m * m.TotalEl / m.TotalEad).ToString("0.00") + "% of EAD") · model pd-v1</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="fg-kpi h-100">
+            <div class="fg-kpi-label">New warnings this month</div>
+            <div class="fg-kpi-value">@Display.Count(newWarnings)</div>
+            <div class="fg-kpi-sub"><a asp-controller="Watchlist" asp-action="Index" asp-route-month="all" asp-route-status="Open">@Display.Count(m.OpenWarnings) open in total</a></div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="fg-kpi h-100">
+            <div class="fg-kpi-label">Quiet risks</div>
+            <div class="fg-kpi-value">@Display.Count(m.QuietRiskCount)</div>
+            <div class="fg-kpi-sub"><a asp-controller="Watchlist" asp-action="Index" asp-route-tab="quiet">Grade E/F, no warning · EL @Display.Millions(m.QuietRiskEl)</a></div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-7">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">NPL ratio by month end</div>
+            <div class="fg-panel-sub">Stage 3 outstanding ÷ total outstanding principal</div>
+            <div class="fg-chart"><canvas id="nplTrend" aria-label="NPL ratio by month end"></canvas></div>
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">NPL ratio by SME sector, @Display.Month(m.LastMonthEnd)</div>
+            <div class="fg-panel-sub">Construction and Tourism after the March 2026 sector shock</div>
+            <div class="fg-chart"><canvas id="nplSector" aria-label="NPL ratio by sector"></canvas></div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-7">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Where the NPL ratio grew</div>
+            <div class="fg-panel-sub">NPL ratio by segment, one year apart</div>
+            <div class="fg-scroll">
+                <table class="table table-sm fg-table">
+                    <thead><tr><th>Dimension</th><th>Segment</th><th class="text-end">@(m.YearAgo is null ? "" : Display.Month(m.YearAgo.SnapshotDate))</th><th class="text-end">@Display.Month(m.LastMonthEnd)</th><th class="text-end">Change</th><th class="text-end">Outstanding</th></tr></thead>
+                    <tbody>
+                    @foreach (var r in m.ProductAndType)
+                    {
+                        var d = r.NplNow - r.NplBefore;
+                        <tr>
+                            <td class="fg-muted">@r.Dimension</td>
+                            <td>@(r.Dimension == "Product" ? Display.ProductLabel(r.Segment) : r.Segment)</td>
+                            <td class="text-end">@Display.Pct(r.NplBefore)</td>
+                            <td class="text-end">@Display.Pct(r.NplNow)</td>
+                            <td class="text-end @(d >= 5 ? "fg-up fw-semibold" : "")">@(d is null ? "–" : (d >= 0 ? "+" : "") + d.Value.ToString("0.00") + " pts")</td>
+                            <td class="text-end">@Display.Millions(r.OutstandingNow)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Did the digital score cut-off cause defaults?</div>
+            <div class="fg-panel-sub">Consumer loans that reached 90+ DPD within @m.VintageMob months on book. The digital channel lowered its score cut-off from 2025-07; branch did not and is the control group.</div>
+            <table class="table table-sm fg-table">
+                <thead><tr><th>Channel</th><th class="text-end">Vintages before 2025-Q3</th><th class="text-end">From 2025-Q3</th><th class="text-end">Change</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>Digital (policy changed)</td>
+                        <td class="text-end">@(digitalPre?.RatePct.ToString("0.00"))% <span class="fg-muted">of @Display.Count(digitalPre?.Loans ?? 0)</span></td>
+                        <td class="text-end">@(digitalPost?.RatePct.ToString("0.00"))% <span class="fg-muted">of @Display.Count(digitalPost?.Loans ?? 0)</span></td>
+                        <td class="text-end fw-semibold">@Ratio(digitalPost, digitalPre)</td>
+                    </tr>
+                    <tr>
+                        <td>Branch (control)</td>
+                        <td class="text-end">@(branchPre?.RatePct.ToString("0.00"))% <span class="fg-muted">of @Display.Count(branchPre?.Loans ?? 0)</span></td>
+                        <td class="text-end">@(branchPost?.RatePct.ToString("0.00"))% <span class="fg-muted">of @Display.Count(branchPost?.Loans ?? 0)</span></td>
+                        <td class="text-end">@Ratio(branchPost, branchPre)</td>
+                    </tr>
+                </tbody>
+            </table>
+            <p class="fg-muted mt-2 mb-0">If the economy had caused it, both channels would have worsened. Only the digital one did, so the policy change is the likely cause (difference-in-differences).</p>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-6">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">Expected loss by risk grade</div>
+            <div class="fg-panel-sub">EL = PD × LGD × EAD (outstanding principal). Stage 3 loans have PD = 1 and fall in grade F.</div>
+            <table class="table table-sm fg-table">
+                <thead><tr><th>Grade</th><th class="text-end">Loans</th><th class="text-end">Avg PD</th><th class="text-end">EAD</th><th class="text-end">Expected loss</th><th class="text-end">Share of EL</th></tr></thead>
+                <tbody>
+                @foreach (var r in m.ElByGrade)
+                {
+                    <tr>
+                        <td><span class="@Display.GradeClass(r.Segment)">@r.Segment</span></td>
+                        <td class="text-end">@Display.Count(r.Loans)</td>
+                        <td class="text-end">@Display.Pct(r.AvgPdPct)</td>
+                        <td class="text-end">@Display.Millions(r.EAD)</td>
+                        <td class="text-end">@Display.Millions(r.ExpectedLoss)</td>
+                        <td class="text-end">@(m.TotalEl == 0 ? "–" : (100m * r.ExpectedLoss / m.TotalEl).ToString("0.0") + "%")</td>
+                    </tr>
+                }
+                </tbody>
+                <tfoot><tr class="fw-semibold"><td>Total</td><td class="text-end">@Display.Count(m.ElByGrade.Sum(r => r.Loans))</td><td></td><td class="text-end">@Display.Millions(m.TotalEad)</td><td class="text-end">@Display.Millions(m.TotalEl)</td><td class="text-end">100%</td></tr></tfoot>
+            </table>
+            <p class="fg-muted mt-2 mb-0">The model ranks risk well (out-of-time AUC 0.78) but under-predicts in some grades, so these figures are for ranking, not for provisioning. See docs/model_report.md.</p>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="fg-panel h-100">
+            <div class="fg-panel-title">How good are the early-warning rules?</div>
+            <div class="fg-panel-sub">Back-test: share of warnings followed by 90+ DPD within 6 months</div>
+            <table class="table table-sm fg-table">
+                <thead><tr><th>Rule</th><th class="text-end">Warnings</th><th class="text-end">Became NPL</th><th class="text-end">Precision</th><th class="text-end">New in @Display.Month(m.LastMonthEnd)</th></tr></thead>
+                <tbody>
+                @foreach (var r in m.Precision)
+                {
+                    <tr>
+                        <td>@Display.RuleLabel(r.RuleCode)</td>
+                        <td class="text-end">@Display.Count(r.Alerts)</td>
+                        <td class="text-end">@Display.Count(r.NplWithin6m)</td>
+                        <td class="text-end">@Display.Pct(r.PrecisionPct)</td>
+                        <td class="text-end"><a asp-controller="Watchlist" asp-action="Index" asp-route-rule="@r.RuleCode" asp-route-month="@m.LastMonthEnd.ToString("yyyy-MM-dd")">@Display.Count(m.NewWarningsByRule.GetValueOrDefault(r.RuleCode))</a></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+            <p class="fg-muted mt-2 mb-0">Only warnings at least 6 months old are counted, so each has a full outcome window. Partial-payment precision is inflated: in the synthetic data only defaulters pay partially.</p>
+        </div>
+    </div>
+</div>
+
+<div class="fg-panel mb-3">
+    <div class="fg-panel-title">Roll rates, last 12 months pooled</div>
+    <div class="fg-panel-sub">Of the loans in a DPD bucket at one month end, where were they at the next? Rows add up to 100%.</div>
+    <table class="table table-sm fg-table" style="max-width: 900px">
+        <thead><tr><th>From \ to</th>@foreach (var to in DashboardViewModel.ToBuckets) { <th class="text-end">@to</th> }<th class="text-end">Loans</th></tr></thead>
+        <tbody>
+        @foreach (var from in DashboardViewModel.Buckets)
+        {
+            <tr>
+                <th scope="row" class="fw-normal">@from</th>
+                @foreach (var to in DashboardViewModel.ToBuckets)
+                {
+                    var share = m.RollMatrix[from][to];
+                    var alpha = Math.Min(0.55m, share / 100m * 0.55m).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
+                    <td class="fg-heat @(from == to ? "fg-diag" : "")" style="background: rgba(42,120,214,@alpha)">@share.ToString("0.0")%</td>
+                }
+                <td class="text-end fg-muted">@Display.Count(m.RollFromCounts[from])</td>
+            </tr>
+        }
+        </tbody>
+    </table>
+    <p class="fg-muted mt-2 mb-0">Read across a row: a loan 61–90 days past due almost never comes back; that is why the watchlist acts earlier.</p>
+</div>
+
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script>
+        const css = getComputedStyle(document.documentElement);
+        const series = css.getPropertyValue('--fg-series-1').trim();
+        const grid = css.getPropertyValue('--fg-grid').trim();
+        const text2 = css.getPropertyValue('--fg-text-secondary').trim();
+        Chart.defaults.color = text2;
+        Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+        const pct = v => v.toFixed(1) + '%';
+
+        new Chart(document.getElementById('nplTrend'), {
+            type: 'line',
+            data: {
+                labels: @Json.Serialize(m.Trend.Select(r => r.SnapshotDate.ToString("MMM yy", System.Globalization.CultureInfo.GetCultureInfo("en-US")))),
+                datasets: [{ label: 'NPL ratio', data: @Json.Serialize(m.Trend.Select(r => r.NplRatioPct ?? 0)),
+                             borderColor: series, backgroundColor: series, pointRadius: 2, borderWidth: 2, tension: 0 }]
+            },
+            options: {
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => 'NPL ' + c.parsed.y.toFixed(2) + '%' } } },
+                scales: { y: { beginAtZero: true, ticks: { callback: pct }, grid: { color: grid } }, x: { grid: { display: false } } }
+            }
+        });
+
+        new Chart(document.getElementById('nplSector'), {
+            type: 'bar',
+            data: {
+                labels: @Json.Serialize(m.Sectors.Select(r => r.Segment)),
+                datasets: [{ label: 'NPL ratio', data: @Json.Serialize(m.Sectors.Select(r => r.NplRatioPct ?? 0)),
+                             backgroundColor: series, borderRadius: 2, barPercentage: 0.7 }]
+            },
+            options: {
+                indexAxis: 'y', maintainAspectRatio: false,
+                plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => 'NPL ' + c.parsed.x.toFixed(2) + '%' } } },
+                scales: { x: { beginAtZero: true, ticks: { callback: pct }, grid: { color: grid } }, y: { grid: { display: false } } }
+            }
+        });
+    </script>
+}

@@ -1,7 +1,7 @@
 # Functional Requirements Document — FinGuard AI
 
 **Credit Risk Scoring & NPL Early Warning**
-Version 0.1 (Phase 1) · Reference date **2026-12-01** · All data synthetic
+Version 0.2 (Phase 2) · Reference date **2026-12-01** · All data synthetic
 
 ---
 
@@ -50,7 +50,7 @@ It also quantifies the money at stake: **expected loss** = PD × LGD × EAD for 
 
 | Table | Type | Grain | Notes |
 |---|---|---|---|
-| `Customers` | master | one borrower | Retail or SME. No names or IDs (data minimisation). |
+| `Customers` | master | one borrower | Retail or SME. No names or IDs (data minimisation). `MonthlyIncome` is net salary for retail and average monthly operating cash flow for SMEs, so the debt-service ratio (installment / income) means the same thing for both. |
 | `LoanProducts` | reference | one product | Carries LGD and allowed terms. |
 | `BureauScores` | history | customer × month-end | Credit bureau score 1–1900. |
 | `Loans` | contract | one loan | What was agreed at disbursement, including the application score and income. |
@@ -100,6 +100,7 @@ All amounts in TRY. Snapshot date *D* is a month-end.
 - **Materiality threshold: 10 TRY.** An unpaid remainder of 10 TRY or less does not make a loan past due (it is usually rounding or a bank fee). Without the threshold a 3-kuruş shortfall would count as a delinquent loan.
 - **Outstanding principal at D**: `Principal` − (principal portion repaid by D), where repaid principal is allocated FIFO in the same way (interest of an installment is settled before its principal).
 - **Closed**: every installment fully paid by *D*.
+- **Rows per loan:** a loan has a month-end row from the month-end of its disbursement month up to and including the month-end at which it is closed.
 
 ### 5.2 Buckets and stages
 
@@ -146,17 +147,30 @@ Thresholds (150 points, 90%, 3 months) are parameters of the procedure, not lite
 
 ## 8. Synthetic Data Plan (Phase 2)
 
-Generator: `scripts/generate_data.py`, fixed seed, Python standard library + numpy.
+Generator: `scripts/generate_data.py`, fixed seed (2026), Python standard library only. Money is handled as integer kuruş throughout, so sums over thousands of installments are exact.
 
-| Item | Target size |
-|---|---|
-| Customers | ~6,000 (≈75% retail, 25% SME) |
-| Loans | ~9,000, disbursed 2024-06 … 2026-10 |
-| Installments | ~250,000 |
-| Payments | ~200,000 |
-| Bureau score snapshots | ~150,000 (monthly, 2024-06 … 2026-11) |
+| Item | Generated |
+|---|---:|
+| Customers (borrowers) | 6,161 (≈75% retail, 25% SME) |
+| Loans, disbursed 2024-06 … 2026-10 | 9,019 |
+| Installments (full schedules) | 238,110 (82,441 due by 2026-11-30) |
+| Payments | 78,628 |
+| Bureau score snapshots (month-ends 2024-05 … 2026-11) | 190,991 |
+| Expected month-end rows (answer key) | 92,279 |
 
-Each loan gets a **true monthly default hazard** from a known formula (logistic function of score, debt-service ratio, product, channel, sector and macro period). Whether and when it defaults is drawn from that hazard. The true parameters and each loan's outcome are written to a `qa` schema, the answer key for Phase 3 and Phase 4 tests, as in PayFlow Recon.
+The SQL file is about 22 MB and loads in about 60 seconds. It is not committed; it is regenerated from the script.
+
+Each loan gets a **true monthly default hazard** from a known formula (logistic function of score, debt-service ratio, product, channel, sector and macro period). Whether and when it defaults is drawn from that hazard. Default happens at customer level: a customer who defaults stops paying all of their loans (cross-default), and loans that would have been disbursed after the default are never booked.
+
+The answer key is written to the `qa` schema, as in PayFlow Recon:
+
+| Table | Content | Used by |
+|---|---|---|
+| `qa.TrueParameters` | The 14 coefficients of the true monthly hazard (logit scale) | AC5: does the model recover the drivers? |
+| `qa.LoanTruth` | Per loan: true DSR and LTV, default pattern (`Sudden`, `SignaledStop`, `SignaledPartial`), installment at which default started, cure episode, first 90+ month-end | AC2, AC3 |
+| `qa.ExpectedMonthEnd` | Per loan and month-end: DPD, overdue amount, outstanding principal, closed flag, recomputed in Python from §5.1 | AC1: the SQL engine must reproduce it exactly |
+
+Default patterns: 25% `Sudden` (stops paying, no prior signal), 40% `SignaledStop` (bureau score falls 170–380 points over 2–4 months, then stops), 35% `SignaledPartial` (score falls, then pays 30–70% of the installment for 2–4 months before stopping).
 
 **Planted stories** (what the analysis must uncover):
 
@@ -165,6 +179,21 @@ Each loan gets a **true monthly default hazard** from a known formula (logistic 
 3. **Debt-service stress.** Borrowers whose installment exceeds 45% of income default far more often, regardless of channel.
 4. **Early signals precede default.** Most defaulters show a score drop and/or partial payments 2–4 months before reaching 90+ DPD; a minority (sudden defaults) show none.
 5. **Cures exist.** Some loans reach 31–60 DPD and then catch up, so a single late payment is not a death sentence and the model has to learn the difference.
+
+### 8.1 Generated data: story checks (Phase 2)
+
+The generator recomputes each story from the data and refuses to write the file if one is not visible. Results for seed 2026:
+
+| Story | Measure | Result |
+|---|---|---|
+| Portfolio | NPL ratio at 2026-11-30, by outstanding principal | **8.07%** (416 of 7,220 open loans) |
+| 1. Digital policy | 12-month default rate of digital consumer loans: disbursed before 2025-07 vs. from 2025-07 (branch for comparison) | 2.95% → **5.13%** (branch 2.95%) |
+| 2. Sector shock | SME NPL ratio, Construction + Tourism vs. other SMEs, Feb-2026 → Nov-2026 | 3.10% → **17.31%** vs. 4.02% → 5.93% |
+| 3. Debt service | 12-month default rate, DSR > 45% vs. ≤ 45% | **8.94%** vs. 3.54% |
+| 4. Early signals | Loans that reached 90+ DPD: 419. Share with a score drop ≥ 150 or partial payments before 90+ | **68.3%** |
+| 5. Cures | Loans that reached 31+ DPD, returned to 0 and never reached 90+ | **185** |
+
+`database/tests/02_seed_data_checks.sql` checks the loaded data independently in SQL: the schedule repays the principal exactly, application scores match the bureau history, products match customer types, collateral exists exactly for secured products, terms are within product limits, no loan is overpaid, payment dates are in range, and the answer key is complete and consistent. 9 of 9 checks pass; the SQL NPL ratio equals the generator's (8.07%).
 
 ## 9. Acceptance Criteria
 

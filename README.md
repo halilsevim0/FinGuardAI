@@ -13,14 +13,17 @@ FinGuard AI analyses a bank's loan portfolio to explain why non-performing loans
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Data model, integrity constraints, business rules (FRD) | done |
-| 2 | Synthetic portfolio with planted risk stories and an answer key | planned |
+| 2 | Synthetic portfolio with planted risk stories and an answer key | done |
 | 3 | Month-end DPD / stage engine, NPL & vintage analysis, early-warning rules | planned |
 | 4 | Logistic-regression PD model, out-of-time validation, expected loss | planned |
 | 5 | Web app: risk dashboard, watchlist, loan detail | planned |
 
-## Run (Phase 1)
+## Run (Phases 1–2)
 
 ```powershell
 sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\01_create_tables.sql
 sqlcmd -S .\SQLEXPRESS -E -C -f 65001 -i database\tests\01_schema_constraint_tests.sql
+python scripts\generate_data.py              # writes database\02_seed_data.sql (~22 MB)
+sqlcmd -S .\SQLEXPRESS -E -C -b -f 65001 -i database\02_seed_data.sql
+sqlcmd -S .\SQLEXPRESS -E -C -f 65001 -i database\tests\02_seed_data_checks.sql
 ```

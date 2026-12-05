@@ -41,7 +41,7 @@ CREATE TABLE dbo.Customers (
     BirthYear      SMALLINT       NULL,     -- retail only
     FoundedYear    SMALLINT       NULL,     -- SME only
     Sector         VARCHAR(30)    NULL,     -- SME only
-    MonthlyIncome  DECIMAL(18,2)  NOT NULL, -- retail: net salary; SME: average monthly turnover
+    MonthlyIncome  DECIMAL(18,2)  NOT NULL, -- retail: net salary; SME: average monthly operating cash flow (not turnover), so the debt-service ratio means the same for both
     OnboardDate    DATE           NOT NULL,
     CONSTRAINT CK_Customers_Type   CHECK (CustomerType IN ('Retail','SME')),
     CONSTRAINT CK_Customers_Income CHECK (MonthlyIncome > 0),
